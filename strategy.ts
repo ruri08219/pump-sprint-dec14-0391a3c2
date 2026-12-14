@@ -207,6 +207,17 @@ interface WindowStats {
 }
 
 export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
+  // Submit-turn hardening (behavior-preserving for the shipped cell): refuse
+  // parameter sets that cannot trade safely instead of silently mis-sizing.
+  if (!(p.stakeSol > 0) || !(p.initialSol > 0) || p.initialSol > p.stakeSol) {
+    throw new Error('invalid sizing: need 0 < initialSol <= stakeSol');
+  }
+  if (!(p.maxExposureSol >= p.stakeSol) || !(p.probeSol > 0) || p.targetCoins < 20) {
+    throw new Error('invalid exposure/probe params: guardrail bar is 20 coins');
+  }
+  if (!(p.stopLoss > 0 && p.stopLoss < 1) || !(p.trail > 0 && p.trail < 1)) {
+    throw new Error('invalid exit params: stopLoss/trail must be fractions in (0,1)');
+  }
   const tapes = new Map<Pubkey, Tape>();
   const held = new Map<Pubkey, Held>();
   const probes = new Set<Pubkey>();
@@ -347,12 +358,15 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
             t.devSold = true;
             devSell.add(e.mint);
           }
+          // Non-finite reserve guard: a zero/garbage reserve print must not
+          // poison window stats with NaN/Infinity prices (fresh-window safety).
+          const px = Number(e.virtual_quote_reserves) / Number(e.virtual_token_reserves);
           t.trades.push({
             slot: e.slot,
             buy: e.is_buy,
             sol,
             user: e.user,
-            price: Number(e.virtual_quote_reserves) / Number(e.virtual_token_reserves),
+            price: Number.isFinite(px) && px > 0 ? px : 0,
           });
           traded.add(e.mint);
           if (!e.is_buy && sol >= p.bigSellSol) bigSell.add(e.mint);
